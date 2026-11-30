@@ -35,8 +35,9 @@ namespace bridge
     {
         constexpr uintptr_t kPlayerSingleton = 0x011DEA3C;  // PlayerCharacter**
         constexpr uintptr_t kConsoleSingleton = 0x0071B160; // ConsoleManager* (bool canCreate), cdecl
-        // The game's form map (NiTPointerMap<TESForm> by form ID). Read directly: calling LookupFormByID (0x004F9620)
-        // from the pipe request crashed the game with the usual plugin set (execution at its entry faulted)
+        // The game's form map (NiTPointerMap<TESForm> by form ID), read directly. 0x004F9620 is LookupFormByID in the
+        // editor (GECK; xNVSE's GameAPI.cpp, #elif EDITOR branch), not a function in the game; calling it crashed the
+        // game (on/evalon). In the game xNVSE's LookupFormByID reads this map as well.
         constexpr uintptr_t kFormMap = 0x011C54C0;
         constexpr size_t kConsoleOutFileOffset = 0x810;     // ConsoleManager::COFileName, char[260]
         constexpr size_t kConsoleOutFileSize = 260;
