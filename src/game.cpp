@@ -11,6 +11,7 @@
 #include "nvse/GameAPI.h"
 #include "nvse/GameForms.h"
 #include "nvse/GameObjects.h"
+#include "nvse/NiTypes.h"
 
 #include <cctype>
 #include <cstdio>
@@ -34,7 +35,9 @@ namespace bridge
     {
         constexpr uintptr_t kPlayerSingleton = 0x011DEA3C;  // PlayerCharacter**
         constexpr uintptr_t kConsoleSingleton = 0x0071B160; // ConsoleManager* (bool canCreate), cdecl
-        constexpr uintptr_t kLookupFormById = 0x004F9620;   // TESForm* (UInt32 refID), cdecl
+        // The game's form map (NiTPointerMap<TESForm> by form ID). Read directly: calling LookupFormByID (0x004F9620)
+        // from the pipe request crashed the game with the usual plugin set (execution at its entry faulted)
+        constexpr uintptr_t kFormMap = 0x011C54C0;
         constexpr size_t kConsoleOutFileOffset = 0x810;     // ConsoleManager::COFileName, char[260]
         constexpr size_t kConsoleOutFileSize = 260;
 
@@ -76,8 +79,8 @@ namespace bridge
 
         TESObjectREFR* LookupReference(uint32_t refId)
         {
-            using Lookup = TESForm* (*)(UInt32);
-            TESForm* form = reinterpret_cast<Lookup>(kLookupFormById)(refId);
+            auto* forms = *reinterpret_cast<NiTPointerMap<TESForm>**>(kFormMap);
+            TESForm* form = forms ? forms->Lookup(refId) : nullptr;
             if (!form)
                 return nullptr;
             UInt8 type = form->typeID;
