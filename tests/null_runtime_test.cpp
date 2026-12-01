@@ -1,5 +1,6 @@
 // Smoke test of the FNVVR null OpenXR runtime without a graphics device: negotiation, instance, system, paths,
-// spaces and views, events. The session and frame loop need a Vulkan device and are tested in the game (run c51 ff.).
+// spaces and views, events, the headset going away (FNVVR_NULL_XR_AWAY) for the instance. The session and frame
+// loop need a Vulkan device and are tested in the game (run c51 ff.).
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -11,13 +12,35 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 static int g_failed = 0;
 
 #define CHECK(c) do { if (!(c)) { std::printf("FAILED line %d: %s\n", __LINE__, #c); g_failed++; } } while (0)
 
+static void writeAway(const std::string& file, const char* word) {
+  FILE* f = std::fopen(file.c_str(), "w");
+  if (f) {
+    std::fputs(word, f);
+    std::fclose(f);
+  }
+  Sleep(150);   // the runtime looks at the file at most every 100 ms
+}
+
+static void removeAway(const std::string& file) {
+  DeleteFileA(file.c_str());
+  Sleep(150);
+}
+
 int main(int argc, char** argv) {
   const char* path = argc > 1 ? argv[1] : "fnvvr_null_xr.dll";
+
+  // Read once by the runtime, before it is loaded
+  char temp[MAX_PATH] = { };
+  GetTempPathA(MAX_PATH, temp);
+  std::string awayFile = std::string(temp) + "fnvvr_null_xr_test_away.txt";
+  DeleteFileA(awayFile.c_str());
+  SetEnvironmentVariableA("FNVVR_NULL_XR_AWAY", awayFile.c_str());
   HMODULE dll = LoadLibraryA(path);
   CHECK(dll != nullptr);
 
@@ -135,6 +158,26 @@ int main(int argc, char** argv) {
   CHECK(poll(instance, &event) == XR_EVENT_UNAVAILABLE);
 
   auto destroy = reinterpret_cast<PFN_xrDestroyInstance>(get(instance, "xrDestroyInstance"));
+
+  // The headset goes away (a headset asleep): no headset is seen, the instance stays
+  writeAway(awayFile, "session");
+  CHECK(getSystem(instance, &sgi, &system) == XR_ERROR_FORM_FACTOR_UNAVAILABLE);
+  CHECK(poll(instance, &event) == XR_EVENT_UNAVAILABLE);
+  removeAway(awayFile);
+  CHECK(getSystem(instance, &sgi, &system) == XR_SUCCESS);
+
+  // The streamer stops: the instance is lost and no new one is made until it is back
+  writeAway(awayFile, "instance");
+  CHECK(poll(instance, &event) == XR_SUCCESS && event.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING);
+  CHECK(poll(instance, &event) == XR_ERROR_INSTANCE_LOST);
+  CHECK(getSystem(instance, &sgi, &system) == XR_ERROR_INSTANCE_LOST);
+  CHECK(destroy(instance) == XR_SUCCESS);
+  CHECK(create(&ci, &instance) == XR_ERROR_RUNTIME_UNAVAILABLE);
+  removeAway(awayFile);
+  CHECK(create(&ci, &instance) == XR_SUCCESS && instance != XR_NULL_HANDLE);
+  CHECK(getSystem(instance, &sgi, &system) == XR_SUCCESS);
+  CHECK(poll(instance, &event) == XR_EVENT_UNAVAILABLE);
+
   CHECK(destroy(instance) == XR_SUCCESS);
 
   std::printf(g_failed ? "%d check(s) failed\n" : "all checks passed\n", g_failed);

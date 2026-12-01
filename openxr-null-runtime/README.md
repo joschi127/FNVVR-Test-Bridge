@@ -38,6 +38,7 @@ Not supported: other graphics APIs, other extensions, eye tracking, hand trackin
 | `FNVVR_NULL_XR_RATE` | `90` | Display rate in Hz; `0` runs unpaced |
 | `FNVVR_NULL_XR_LAYERS` | `16` | `maxLayerCount` reported and enforced (the spec's minimum). FNVVR leaves out panels to stay within it, but not the eyes, the fade or the two lasers: below 4, frames with all of them shown are refused |
 | `FNVVR_NULL_XR_LOG` | (none) | File the runtime appends a short log to: load, session, swapchains, frames per second and layers every 10 s, refused frames |
+| `FNVVR_NULL_XR_AWAY` | (none) | File that takes the headset away while it exists, as a headset gone to sleep or a stopped streamer would; delete it to bring the headset back. Its first word chooses how: `session` (default: the session's state goes to `LOSS_PENDING`, its calls fail with `XR_ERROR_SESSION_LOST`, `xrGetSystem` sees no headset), `instance` (`XrEventDataInstanceLossPending`, calls fail with `XR_ERROR_INSTANCE_LOST`, no instance is made while away) or `silent` (the session's calls fail with `XR_ERROR_SESSION_LOST` without an event). Looked at every 100 ms at most. Tests an application's recovery from a lost session |
 
 ## Use
 

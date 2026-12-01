@@ -11,6 +11,12 @@
 //   FNVVR_NULL_XR_RATE    display rate in Hz, 90 by default; 0 runs unpaced (as fast as the game goes)
 //   FNVVR_NULL_XR_LAYERS  maxLayerCount reported and enforced, 16 by default (the spec's minimum)
 //   FNVVR_NULL_XR_LOG     file to append a short log to (start, session, frames every 10 s, refused frames)
+//   FNVVR_NULL_XR_AWAY    file that takes the headset away while it exists, as a headset gone to sleep or a
+//                         stopped streamer would: the session is lost and no headset is seen until the file is
+//                         deleted. Its first word chooses how: "session" (default, the session's state goes to
+//                         LOSS_PENDING), "instance" (the instance is lost, XrEventDataInstanceLossPending, and
+//                         no instance is made while away) or "silent" (the session's calls fail with
+//                         XR_ERROR_SESSION_LOST without an event)
 //
 // zlib licence, see LICENSE in the repository root.
 
@@ -47,6 +53,7 @@ namespace {
     double   rate   = 90.0;
     uint32_t layers = XR_MIN_COMPOSITION_LAYERS_SUPPORTED;
     std::string log;
+    std::string away;
   };
 
   std::string env(const char* name) {
@@ -75,7 +82,8 @@ namespace {
     if (!layers.empty())
       s.layers = uint32_t(std::clamp(std::atoi(layers.c_str()), 1, 64));
 
-    s.log = env("FNVVR_NULL_XR_LOG");
+    s.log  = env("FNVVR_NULL_XR_LOG");
+    s.away = env("FNVVR_NULL_XR_AWAY");
     return s;
   }
 
@@ -274,6 +282,7 @@ namespace {
     Vulkan          vk;
     XrSessionState  state    = XR_SESSION_STATE_UNKNOWN;
     bool            running  = false;
+    bool            lost     = false;   // FNVVR_NULL_XR_AWAY: its calls fail with XR_ERROR_SESSION_LOST
     // Frame loop
     int64_t         nextWake = 0;
     int64_t         period   = 0;
@@ -303,6 +312,7 @@ namespace {
     std::vector<std::unique_ptr<Action>>  actions;
     XrPath                                profile   = XR_NULL_PATH;
     Session*                              session   = nullptr;
+    bool                                  lost      = false;   // FNVVR_NULL_XR_AWAY "instance"
   };
 
   // Live spaces (spaces may be created before a session in this runtime)
@@ -340,6 +350,95 @@ namespace {
     e.state   = state;
     e.time    = nowNs();
     pushEvent(session->instance, &e, sizeof(e));
+  }
+
+  // ---------------------------------------------------------------- headset away (FNVVR_NULL_XR_AWAY)
+
+  enum class AwayMode { None, Session, Instance, Silent };
+
+  AwayMode g_away        = AwayMode::None;
+  int64_t  g_awayChecked = 0;
+
+  AwayMode readAway() {
+    const std::string& path = settings().away;
+
+    if (path.empty())
+      return AwayMode::None;
+
+    FILE* f = nullptr;
+
+    if (fopen_s(&f, path.c_str(), "r") != 0 || !f)
+      return AwayMode::None;
+
+    char word[32] = { };
+    int n = std::fscanf(f, "%31s", word);
+    std::fclose(f);
+
+    if (n == 1 && !std::strcmp(word, "instance"))
+      return AwayMode::Instance;
+    if (n == 1 && !std::strcmp(word, "silent"))
+      return AwayMode::Silent;
+    return AwayMode::Session;
+  }
+
+  // Looks at the file at most every 100 ms, and loses the live session or instance when the headset goes
+  // away. Called with g_mutex held.
+  void checkAway() {
+    if (settings().away.empty())
+      return;
+
+    int64_t now = nowNs();
+
+    if (g_awayChecked && now - g_awayChecked < 100000000)
+      return;
+
+    g_awayChecked = now;
+    AwayMode mode = readAway();
+
+    if (mode == g_away)
+      return;
+
+    AwayMode was = g_away;
+    g_away = mode;
+
+    if (mode == AwayMode::None) {
+      logLine("headset back");
+      return;
+    }
+
+    // Already away in another way: what was lost stays lost
+    if (was != AwayMode::None)
+      return;
+
+    logLine("headset away (%s)", mode == AwayMode::Instance ? "instance lost"
+      : mode == AwayMode::Silent ? "session lost, no event" : "session lost");
+
+    if (!g_instance)
+      return;
+
+    if (mode == AwayMode::Instance) {
+      g_instance->lost = true;
+      XrEventDataInstanceLossPending e = { XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING };
+      e.lossTime = now;
+      pushEvent(g_instance, &e, sizeof(e));
+    }
+
+    if (Session* session = g_instance->session) {
+      session->lost = true;
+
+      if (mode == AwayMode::Session)
+        setState(session, XR_SESSION_STATE_LOSS_PENDING);
+    }
+  }
+
+  // What a call on a lost session or instance returns, XR_SUCCESS if neither is lost. With g_mutex held.
+  XrResult lostResult(const Session* session) {
+    checkAway();
+
+    if (g_instance && g_instance->lost)
+      return XR_ERROR_INSTANCE_LOST;
+
+    return session && session->lost ? XR_ERROR_SESSION_LOST : XR_SUCCESS;
   }
 
   XrPath stringToPath(Instance* instance, const char* text) {
@@ -464,6 +563,14 @@ namespace {
     if (g_instance)
       return XR_ERROR_LIMIT_REACHED;
 
+    // A stopped streamer: no runtime to make an instance with
+    checkAway();
+
+    if (g_away == AwayMode::Instance) {
+      logLine("instance refused, the headset is away");
+      return XR_ERROR_RUNTIME_UNAVAILABLE;
+    }
+
     g_instance = new Instance();
     *out = XrInstance(toHandle(g_instance));
 
@@ -554,8 +661,10 @@ namespace {
     if (!i || i != g_instance || !event)
       return XR_ERROR_HANDLE_INVALID;
 
+    checkAway();
+
     if (i->events.empty())
-      return XR_EVENT_UNAVAILABLE;
+      return i->lost ? XR_ERROR_INSTANCE_LOST : XR_EVENT_UNAVAILABLE;
 
     *event = i->events.front();
     i->events.pop_front();
@@ -589,12 +698,23 @@ namespace {
 
   // ---------------------------------------------------------------- system
 
-  XRAPI_ATTR XrResult XRAPI_CALL xrGetSystem(XrInstance, const XrSystemGetInfo* info, XrSystemId* system) {
+  XRAPI_ATTR XrResult XRAPI_CALL xrGetSystem(XrInstance instance, const XrSystemGetInfo* info, XrSystemId* system) {
     if (!info || !system)
       return XR_ERROR_VALIDATION_FAILURE;
 
     if (info->formFactor != XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY)
       return XR_ERROR_FORM_FACTOR_UNSUPPORTED;
+
+    {
+      std::lock_guard<std::recursive_mutex> lock(g_mutex);
+      checkAway();
+
+      if (g_instance && g_instance->lost && fromHandle<Instance>(uint64_t(instance)) == g_instance)
+        return XR_ERROR_INSTANCE_LOST;
+
+      if (g_away != AwayMode::None)
+        return XR_ERROR_FORM_FACTOR_UNAVAILABLE;
+    }
 
     *system = SystemId;
     return XR_SUCCESS;
@@ -800,6 +920,12 @@ namespace {
     if (i->session)
       return XR_ERROR_LIMIT_REACHED;
 
+    if (XrResult lost = lostResult(nullptr); lost != XR_SUCCESS)
+      return lost;
+
+    if (g_away != AwayMode::None)
+      return XR_ERROR_SYSTEM_INVALID;
+
     const XrGraphicsBindingVulkanKHR* binding = nullptr;
 
     for (auto* next = static_cast<const XrBaseInStructure*>(info->next); next; next = next->next) {
@@ -873,6 +999,9 @@ namespace {
 
     if (!s || !g_instance || g_instance->session != s || !info)
       return XR_ERROR_HANDLE_INVALID;
+
+    if (XrResult lost = lostResult(s); lost != XR_SUCCESS)
+      return lost;
 
     if (s->running)
       return XR_ERROR_SESSION_RUNNING;
@@ -1007,10 +1136,20 @@ namespace {
     return XR_SUCCESS;
   }
 
-  XRAPI_ATTR XrResult XRAPI_CALL xrLocateViews(XrSession, const XrViewLocateInfo* info, XrViewState* state,
+  XRAPI_ATTR XrResult XRAPI_CALL xrLocateViews(XrSession session, const XrViewLocateInfo* info, XrViewState* state,
       uint32_t capacity, uint32_t* count, XrView* views) {
     if (!info || !state || !count)
       return XR_ERROR_VALIDATION_FAILURE;
+
+    {
+      std::lock_guard<std::recursive_mutex> lock(g_mutex);
+      Session* s = fromHandle<Session>(uint64_t(session));
+
+      if (s && g_instance && g_instance->session == s) {
+        if (XrResult lost = lostResult(s); lost != XR_SUCCESS)
+          return lost;
+      }
+    }
 
     if (info->viewConfigurationType != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO)
       return XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED;
@@ -1136,8 +1275,14 @@ namespace {
     return XR_SUCCESS;
   }
 
-  XRAPI_ATTR XrResult XRAPI_CALL xrSyncActions(XrSession, const XrActionsSyncInfo*) {
-    return XR_SUCCESS;
+  XRAPI_ATTR XrResult XRAPI_CALL xrSyncActions(XrSession session, const XrActionsSyncInfo*) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    Session* s = fromHandle<Session>(uint64_t(session));
+
+    if (!s || !g_instance || g_instance->session != s)
+      return XR_ERROR_HANDLE_INVALID;
+
+    return lostResult(s);
   }
 
   // The controllers are idle: active, nothing pressed; the test channel presses what a test needs
@@ -1402,6 +1547,9 @@ namespace {
       if (!s || !g_instance || g_instance->session != s || !state)
         return XR_ERROR_HANDLE_INVALID;
 
+      if (XrResult lost = lostResult(s); lost != XR_SUCCESS)
+        return lost;
+
       if (!s->running)
         return XR_ERROR_SESSION_NOT_RUNNING;
 
@@ -1443,6 +1591,9 @@ namespace {
     if (!s || !g_instance || g_instance->session != s)
       return XR_ERROR_HANDLE_INVALID;
 
+    if (XrResult lost = lostResult(s); lost != XR_SUCCESS)
+      return lost;
+
     if (!s->running)
       return XR_ERROR_SESSION_NOT_RUNNING;
 
@@ -1461,6 +1612,9 @@ namespace {
 
     if (!s || !g_instance || g_instance->session != s || !info)
       return XR_ERROR_HANDLE_INVALID;
+
+    if (XrResult lost = lostResult(s); lost != XR_SUCCESS)
+      return lost;
 
     if (!s->running)
       return XR_ERROR_SESSION_NOT_RUNNING;
