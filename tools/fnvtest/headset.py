@@ -119,11 +119,12 @@ RECHECK = "Let me re-check"
 IGNORE_SIGNAL = 3.0
 
 
-def look(session, hint, max_seconds=60, remind_after=30, poll=0.5):
+def look(session, hint, max_seconds=60, remind_after=30, poll=0.5, on_repeat=None):
     """A viewing pause before a question: shows what to look at, then lets the game run until the person raises
     both hands (the done signal must be on, see start) or max_seconds pass. Returns True when they signalled.
     The left hand alone (repeat) shows the message again and starts the wait anew, so max_seconds counts from
-    the last repeat.
+    the last repeat. on_repeat, if given, is called first on a repeat: it sets the step up again (a friend
+    going down once more, say), where showing the message alone would not repeat the step.
 
     A question's message box stops or covers the game and hides FNVVR's panels, so the person looks first.
     A signal in the first IGNORE_SIGNAL seconds does not count."""
@@ -141,6 +142,8 @@ def look(session, hint, max_seconds=60, remind_after=30, poll=0.5):
         if now > repeats:
             # The left hand alone: the person missed the step, show it again and wait anew
             repeats = now
+            if on_repeat:
+                on_repeat()
             notify(session, text)
             begin = time.monotonic()
             reminded = False
@@ -151,13 +154,15 @@ def look(session, hint, max_seconds=60, remind_after=30, poll=0.5):
     return False
 
 
-def ask_after_look(session, hint, text, buttons, tries=5, max_seconds=60):
+def ask_after_look(session, hint, text, buttons, tries=5, max_seconds=60, on_repeat=None):
     """A viewing pause (look), then the question with a "Let me re-check" button that repeats both; returns the
     chosen button's text (never the re-check), or None after too many re-checks. At most three buttons: the
-    re-check is the fourth."""
+    re-check is the fourth. on_repeat sets the step up again on a repeat signal and on a re-check, see look."""
     check_buttons(buttons, extra=1)
-    for _ in range(tries):
-        look(session, hint, max_seconds)
+    for attempt in range(tries):
+        if attempt and on_repeat:
+            on_repeat()
+        look(session, hint, max_seconds, on_repeat=on_repeat)
         answer = ask(session, text, list(buttons) + [RECHECK], timeout=300)
         if answer != RECHECK:
             return answer

@@ -30,7 +30,8 @@ panel's look, a readability question, a click flow and the session tools themsel
    FNVVR's VR channel) and the repeat signal (the left hand alone, the right one well below the head; the
    weapon hand stays free) are off until a tool turns them on, so they never fire while someone plays alone
    with the channels left on. `headset.look()` shows the current step again on a repeat; it needs an FNVVR
-   whose `state` reports `repeat=`.
+   whose `state` reports `repeat=`. A step that has to be set up again to be repeated (a friend going down once
+   more) passes `on_repeat=` to `look()` / `ask_after_look()`; it is called on a repeat and on "Let me re-check".
 3. **Give one short step at a time**, numbered ("1/3: look at your left wrist"). `notify` shows it as the game's
    HUD message with a sound for 8 seconds; repeat it every 30 seconds while the person has not reacted
    (`remind`, or a loop like `step()` in the example). Watch the game for the step's result where you can (a menu

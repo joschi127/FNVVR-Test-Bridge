@@ -62,5 +62,35 @@ class GestureTest(unittest.TestCase):
         self.assertLess((x * x + (y - 1.65) ** 2 + z * z) ** 0.5, 0.8)
 
 
+
+class RepeatTest(unittest.TestCase):
+    """look() calls on_repeat on the left-hand repeat signal, then ends on the done signal."""
+
+    def run_look(self, on_repeat):
+        from fnvtest import headset
+        signals = iter([(0, 0), (0, 0), (0, 1), (0, 1), (1, 1)])
+        shown = []
+        saved = (headset.notify, headset._signals, headset.IGNORE_SIGNAL)
+        headset.notify = lambda session, text, *a, **k: shown.append(text)
+        headset._signals = lambda session: next(signals)
+        headset.IGNORE_SIGNAL = 0
+        try:
+            done = headset.look(None, "step", max_seconds=5, poll=0, on_repeat=on_repeat)
+        finally:
+            headset.notify, headset._signals, headset.IGNORE_SIGNAL = saved
+        return done, shown
+
+    def test_repeat_sets_the_step_up_again(self):
+        calls = []
+        done, shown = self.run_look(lambda: calls.append(1))
+        self.assertTrue(done)
+        self.assertEqual(calls, [1])
+        self.assertEqual(len(shown), 2)
+
+    def test_without_on_repeat_only_the_message_again(self):
+        done, shown = self.run_look(None)
+        self.assertTrue(done)
+        self.assertEqual(len(shown), 2)
+
 if __name__ == "__main__":
     unittest.main()
