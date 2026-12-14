@@ -121,8 +121,8 @@ with Session(game=True, vr=True) as s:
 ## Without a headset or a screen
 
 - No headset: run FNVVR with its emulator (`d3d9.vrBackend = emulator`), with SteamVR's null driver (OpenVR),
-  or with the [null OpenXR runtime](openxr-null-runtime/README.md) in this repository (OpenXR, no VR software
-  needed).
+  or with [openxr-null-runtime](https://github.com/joschi127/openxr-null-runtime) (OpenXR, 32-bit Windows,
+  no VR software needed).
 - No screen: FNVVR's captures (`vr:capture eyes`, `vr:capture panel`) are read back from the GPU, so tests run
   and give full images with the monitor switched off or showing another input (tried with the emulator and the
   null OpenXR runtime). `tools/window_shot.py` needs the window to be shown. A PC with no display at all
